@@ -85,8 +85,31 @@ python manage.py run_mqtt
 | `GET` | `/api/places/<id>/` | Detalle de un atractivo con sus alertas activas y logs recientes. |
 | `GET` | `/api/places/<id>/history/` | Serie temporal de afluencia para gráficos TanStack. |
 | `POST` | `/api/places/<id>/control/` | Envío de comandos remotos MQTT hacia el ESP32 (`reset_aforo`, `set_capacidad`, `forzar_barrera`). |
-| `GET` | `/api/recommendations/` | Destinos alternativos con incentivos persuasivos de Fogg ($B = MAP$). |
+| `GET` | `/api/recommendations/?origin_id=&strategy=M4` | Destinos alternativos con incentivos persuasivos de Fogg ($B = MAP$). `strategy`: `M1` proximidad, `M2` cupos libres actuales, `M3` Fogg con ocupación actual, `M4` Fogg con ocupación predicha a la llegada (por defecto). |
 | `POST` | `/api/telemetry/` | Ingesta HTTP alternativa de telemetría IoT. |
+| `GET` | `/api/forecast/<id>/?horizon=30` | Ocupación esperada del atractivo dentro de `horizon` minutos (modelo XGBoost). |
+
+---
+
+## Predicción de ocupación (XGBoost)
+
+La app `forecasting/` predice la ocupación de un recinto en `t + h` minutos. Un solo modelo cubre cualquier tiempo de traslado porque el horizonte `h` es una variable de entrada.
+
+* **Variables:** hora, minuto del día, día de la semana, fin de semana, feriado (Perú), temperatura, humedad, ocupación actual, medias de ocupación de los últimos 15, 30 y 60 min, cambio en los últimos 15 min, capacidad, duración media de visita y horizonte.
+* **Objetivo:** proporción de ocupación `O(t + h) / C` para `h` ∈ {15, 30, 45, 60, 90, 120} min.
+* **Datos:** el prototipo aún no tiene historial suficiente, así que se entrena con series **sintéticas** (supuestos documentados en `forecasting/synthetic.py`) más la telemetría real de `TelemetryLog`. Conviene reentrenar cuando haya semanas de datos reales.
+* **Validación:** `TimeSeriesSplit` por días (5 particiones), comparada con la línea base de persistencia (la ocupación no cambia).
+* Si el modelo no está entrenado, el endpoint devuelve la ocupación actual con `source: "fallback"`.
+* El recomendador (estrategia `M4`) consulta el modelo con el tiempo de traslado de cada destino como horizonte y usa los cupos libres estimados a la llegada en el componente de motivación.
+
+```powershell
+python manage.py seed_places                      # si la BD está vacía
+python manage.py generate_synthetic_occupancy     # forecasting/data/synthetic_occupancy.csv
+python manage.py train_occupancy_model            # forecasting/artifacts/occupancy_xgb.json + métricas
+python manage.py train_occupancy_model --tune     # opcional: búsqueda de hiperparámetros
+```
+
+Los datos y el modelo entrenado no se suben a Git; se regeneran con estos comandos (semilla fija 42).
 
 ---
 
