@@ -30,6 +30,7 @@ INSTALLED_APPS = [
     'places.apps.PlacesConfig',
     'recommendations.apps.RecommendationsConfig',
     'iot.apps.IotConfig',
+    'forecasting.apps.ForecastingConfig',
 ]
 
 MIDDLEWARE = [
