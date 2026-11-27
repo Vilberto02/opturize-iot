@@ -1,7 +1,7 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from .services import get_fogg_recommendations
+from .services import DEFAULT_STRATEGY, STRATEGIES, get_fogg_recommendations
 
 
 class RecommendationListAPIView(APIView):
@@ -17,9 +17,15 @@ class RecommendationListAPIView(APIView):
             except ValueError:
                 return Response({"error": "origin_id debe ser un entero válido."}, status=status.HTTP_400_BAD_REQUEST)
 
-        recommendations = get_fogg_recommendations(origin_place_id=origin_id)
+        strategy = request.query_params.get('strategy', DEFAULT_STRATEGY).upper()
+        if strategy not in STRATEGIES:
+            return Response({"error": f"strategy debe ser uno de {', '.join(STRATEGIES)}."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        recommendations = get_fogg_recommendations(origin_place_id=origin_id, strategy=strategy)
         return Response({
             "count": len(recommendations),
             "model_applied": "Fogg Behavior Model (B = MAP)",
+            "strategy": strategy,
             "results": recommendations
         })
