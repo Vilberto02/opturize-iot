@@ -53,10 +53,14 @@ def get_fogg_recommendations(origin_place_id=None, strategy=DEFAULT_STRATEGY):
         if highest:
             saturated_places = [highest]
 
-    # Destinos candidatos para descongestión: con aforo verde (< 70%)
-    alternatives = TouristPlace.objects.filter(traffic_state='VERDE')
-    if not alternatives.exists():
-        alternatives = TouristPlace.objects.filter(is_alternative_destination=True)
+    # Destinos candidatos para descongestión: M1 solo evalúa distancia sin usar
+    # la ocupación del destino (Tabla III); M2-M4 filtran candidatos en verde (< 70%).
+    if strategy == 'M1':
+        alternatives = TouristPlace.objects.exclude(id__in=[p.id for p in saturated_places])
+    else:
+        alternatives = TouristPlace.objects.filter(traffic_state='VERDE')
+        if not alternatives.exists():
+            alternatives = TouristPlace.objects.filter(is_alternative_destination=True)
 
     recommendations = []
 
