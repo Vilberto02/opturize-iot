@@ -121,6 +121,12 @@ export const FoggRecommendationCard: React.FC<FoggRecommendationCardProps> = ({
             ))}
           </div>
 
+          {fogg_model.arrival_short && (
+            <p className="rounded-[10px] bg-teal-50 px-3 py-2 text-xs leading-5 text-teal-800">
+              {fogg_model.arrival_short}
+            </p>
+          )}
+
           <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
             <Badge className="min-w-0 gap-1.5 border-0 bg-slate-50 px-2.5 py-1.5 text-xs leading-normal text-slate-500 shadow-none">
               <MapPin aria-hidden="true" className="h-3 w-3 shrink-0" />
