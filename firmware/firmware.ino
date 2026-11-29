@@ -24,13 +24,16 @@
 #define PIN_ECHO_EXIT    25    // HC-SR04 Salida (Echo)
 
 #define PIN_DHT          4     // Sensor ambiental DHT22/DHT11
-#define DHTTYPE          DHT22
+// Wokwi solo simula DHT22. En la placa física con DHT11, deja DHT11.
+#define DHTTYPE          DHT11   // Cambia a DHT22 para simular en Wokwi
 
 #define PIN_LED_GREEN    12    // Semáforo: Aforo Libre
 #define PIN_LED_YELLOW   14    // Semáforo: Aforo Moderado (Alerta)
 #define PIN_LED_RED      27    // Semáforo: Aforo Completo (Lleno)
 
 #define PIN_SERVO        13    // Talanquera / Barrera física (PWM)
+// 1 = mueve el servo. 0 = modo depuración: no lo usa y solo imprime en consola la posición.
+#define ENABLE_SERVO     0
 #define PIN_BUZZER       23    // Alarma acústica
 
 #define SCREEN_WIDTH     128
@@ -71,12 +74,24 @@ enum TrafficState {
 TrafficState currentState = STATE_FREE;
 TrafficState previousState = STATE_FREE;
 bool barrierOpen = true;
+bool barrierForced = false;     // true = barrera controlada manualmente vía MQTT
+bool barrierForcedOpen = true;  // posición forzada (solo si barrierForced)
 
 // ==========================================
 // RED & TELEMETRÍA (MQTT)
 // ==========================================
-const char* WIFI_SSID     = "Wokwi-GUEST";
-const char* WIFI_PASSWORD = "";
+// Placa física: copia secrets.example.h como secrets.h y pon tu red (secrets.h no se sube a git).
+// Sin secrets.h se usa la red de Wokwi.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#define SECRET_WIFI_SSID     "Wokwi-GUEST"
+#define SECRET_WIFI_PASSWORD ""
+#endif
+const char* WIFI_SSID     = SECRET_WIFI_SSID;
+const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
+unsigned long lastMqttAttempt = 0;
+const unsigned long MQTT_RETRY_MS = 5000; // Reintentar conexión cada 5 s (no bloquear sensores)
 
 const char* MQTT_BROKER   = "broker.hivemq.com";
 const int   MQTT_PORT     = 1883;
@@ -109,6 +124,9 @@ void updateDisplay();
 void publishTelemetry();
 void soundBeep(int frequency, int durationMs);
 void soundAlarm();
+void testBuzzer();
+void i2cDiagnostics();
+int i2cScan(int sda, int scl);
 
 // ==========================================
 // SETUP
@@ -139,11 +157,18 @@ void setup() {
   digitalWrite(PIN_BUZZER, LOW);
 
   // Inicialización Servomotor
-  barrierServo.attach(PIN_SERVO);
+#if ENABLE_SERVO
+  barrierServo.setPeriodHertz(50);          // SG90 trabaja a 50 Hz
+  barrierServo.attach(PIN_SERVO, 500, 2400); // Pulso mín/máx en µs
   barrierServo.write(90); // Inicialmente abierta (90 grados)
+#else
+  Serial.println("[SERVO] Desactivado (ENABLE_SERVO = 0): solo se informa en consola.");
+#endif
 
   // Inicialización DHT
   dht.begin();
+
+  i2cDiagnostics();
 
   // Inicialización Pantalla OLED
   if (!display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS)) {
@@ -163,6 +188,7 @@ void setup() {
   // Conexión WiFi & MQTT
   setupWiFi();
   mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
+  mqttClient.setBufferSize(512); // por defecto 256 B: el JSON + tópico no cabe y publish() falla
   mqttClient.setCallback(mqttCallback);
 
   updateTrafficState();
@@ -195,6 +221,8 @@ void loop() {
     if (!isnan(t) && !isnan(h)) {
       temperature = t;
       humidity = h;
+    } else {
+      Serial.println("[DHT !!] Lectura fallida (revisa cableado/pull-up).");
     }
     lastDhtReadTime = millis();
     updateDisplay();
@@ -206,7 +234,70 @@ void loop() {
     lastTelemetryPublish = millis();
   }
 
+  // 4. Comandos de depuración por el Monitor Serie
+  if (Serial.available()) {
+    char c = Serial.read();
+    if (c == 'b') testBuzzer();
+    if (c == 'i') i2cDiagnostics();
+  }
+
   delay(50); // Breve retardo para estabilidad
+}
+
+// Escanea el bus I2C con los pines dados y devuelve cuántos dispositivos responden
+int i2cScan(int sda, int scl) {
+  Wire.end();
+  Wire.begin(sda, scl, 100000); // 100 kHz: más tolerante a cables largos
+  int found = 0;
+  for (uint8_t addr = 1; addr < 127; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("[I2C]   SDA=%d SCL=%d -> dispositivo en 0x%02X\n", sda, scl, addr);
+      found++;
+    }
+  }
+  return found;
+}
+
+// Diagnóstico del OLED: nivel de reposo de las líneas y escaneo normal/invertido
+void i2cDiagnostics() {
+  Wire.end();
+  pinMode(21, INPUT);
+  pinMode(22, INPUT);
+  delay(20);
+  int sdaLevel = digitalRead(21), sclLevel = digitalRead(22);
+  Serial.printf("[I2C] Reposo sin pull-up interno: SDA(D21)=%s  SCL(D22)=%s\n",
+                sdaLevel ? "ALTO" : "BAJO", sclLevel ? "ALTO" : "BAJO");
+  if (!sdaLevel || !sclLevel)
+    Serial.println("[I2C]   Una línea en BAJO: el OLED no tiene alimentación, no hace contacto o esa línea está a GND.");
+
+  int normal = i2cScan(21, 22);
+  if (normal == 0) {
+    Serial.println("[I2C] Nada con SDA=21/SCL=22. Probando invertido...");
+    int swapped = i2cScan(22, 21);
+    if (swapped > 0) Serial.println("[I2C !!] Responde INVERTIDO: intercambia los cables SDA y SCL.");
+    else Serial.println("[I2C !!] Ningún dispositivo ni invertido: falla de alimentación, contacto o módulo.");
+  }
+  Wire.end();
+  Wire.begin(21, 22); // configuración normal para el resto del programa
+}
+
+// Prueba del buzzer: un buzzer pasivo suena con 4 tonos distintos;
+// uno activo suena igual en todos y de forma continua en la parte final.
+void testBuzzer() {
+  Serial.println("[TEST] Buzzer: tonos 500, 1000, 2000 y 3000 Hz...");
+  int freqs[] = {500, 1000, 2000, 3000};
+  for (int f : freqs) {
+    Serial.printf("[TEST]   %d Hz\n", f);
+    tone(PIN_BUZZER, f, 300);
+    delay(400);
+  }
+  Serial.println("[TEST] Buzzer: nivel alto continuo 1 s (para buzzer activo)...");
+  noTone(PIN_BUZZER);
+  digitalWrite(PIN_BUZZER, HIGH);
+  delay(1000);
+  digitalWrite(PIN_BUZZER, LOW);
+  Serial.println("[TEST] Buzzer: fin de la prueba.");
 }
 
 // ==========================================
@@ -315,31 +406,41 @@ void updateTrafficState() {
 // CONTROL DE ACTUADORES FÍSICOS
 // ==========================================
 void updateActuators() {
+  bool autoOpen = true;
   switch (currentState) {
     case STATE_FREE:
       digitalWrite(PIN_LED_GREEN, HIGH);
       digitalWrite(PIN_LED_YELLOW, LOW);
       digitalWrite(PIN_LED_RED, LOW);
-      barrierServo.write(90); // Abierta
-      barrierOpen = true;
+      autoOpen = true;   // Abierta
       break;
 
     case STATE_MODERATE:
       digitalWrite(PIN_LED_GREEN, LOW);
       digitalWrite(PIN_LED_YELLOW, HIGH);
       digitalWrite(PIN_LED_RED, LOW);
-      barrierServo.write(90); // Abierta pero con advertencia
-      barrierOpen = true;
+      autoOpen = true;   // Abierta pero con advertencia
       break;
 
     case STATE_FULL:
       digitalWrite(PIN_LED_GREEN, LOW);
       digitalWrite(PIN_LED_YELLOW, LOW);
       digitalWrite(PIN_LED_RED, HIGH);
-      barrierServo.write(0);  // Talanquera cerrada (bloqueo)
-      barrierOpen = false;
+      autoOpen = false;  // Talanquera cerrada (bloqueo)
       break;
   }
+
+  // Si la barrera fue forzada por MQTT, se respeta esa posición
+  bool wasOpen = barrierOpen;
+  barrierOpen = barrierForced ? barrierForcedOpen : autoOpen;
+#if ENABLE_SERVO
+  barrierServo.write(barrierOpen ? 90 : 0);
+#else
+  if (barrierOpen != wasOpen) {
+    Serial.printf("[SERVO-DEBUG] Talanquera -> %s (%d grados)\n",
+                  barrierOpen ? "ABIERTA" : "CERRADA", barrierOpen ? 90 : 0);
+  }
+#endif
 }
 
 // ==========================================
@@ -444,18 +545,31 @@ void publishTelemetry() {
 // CONEXIÓN WIFI
 // ==========================================
 void setupWiFi() {
+  WiFi.mode(WIFI_STA);
   Serial.printf("\n[WiFi] Conectando a %s", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   int intentos = 0;
-  while (WiFi.status() != WL_CONNECTED && intentos < 20) {
+  while (WiFi.status() != WL_CONNECTED && intentos < 50) { // hasta 15 s
     delay(300);
     Serial.print(".");
     intentos++;
   }
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("\n[WiFi] Conectado exitosamente. IP: %s\n", WiFi.localIP().toString().c_str());
+    Serial.printf("\n[WiFi] Conectado exitosamente. IP: %s  RSSI: %d dBm\n",
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI());
   } else {
-    Serial.println("\n[WiFi] Advertencia: Modo offline o simulación.");
+    // 1 = red no encontrada, 4 = conexión fallida (clave incorrecta), 6 = desconectado
+    Serial.printf("\n[WiFi] No conectado (estado %d). Redes visibles:\n", WiFi.status());
+    WiFi.disconnect(); // no se puede escanear mientras se intenta conectar
+    delay(200);
+    int n = WiFi.scanNetworks();
+    if (n < 0) Serial.printf("   (escaneo fallido, código %d)\n", n);
+    for (int i = 0; i < n; i++) {
+      Serial.printf("   %-32s %4d dBm  canal %2d%s\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i),
+                    WiFi.channel(i), WiFi.SSID(i) == WIFI_SSID ? "  <- tu red" : "");
+    }
+    if (n == 0) Serial.println("   (ninguna)");
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD); // el escaneo interrumpe el intento; se reinicia
   }
 }
 
@@ -464,6 +578,18 @@ void setupWiFi() {
 // ==========================================
 void reconnectMQTT() {
   if (mqttClient.connected()) return;
+  if (millis() - lastMqttAttempt < MQTT_RETRY_MS) return; // no bloquear el loop
+  lastMqttAttempt = millis();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    wl_status_t st = WiFi.status();
+    Serial.printf("[WiFi] Sin conexión (estado %d), reintentando...\n", st);
+    // Mientras sigue intentando (estado 6) no se llama a reconnect(): solo genera errores
+    if (st == WL_CONNECT_FAILED || st == WL_CONNECTION_LOST || st == WL_NO_SSID_AVAIL) {
+      WiFi.reconnect();
+    }
+    return;
+  }
 
   Serial.print("[MQTT] Conectando a broker HiveMQ...");
   String clientId = "OpTurize-" + String(random(0xffff), HEX);
@@ -495,14 +621,21 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
         currentOccupancy = 0;
         Serial.println("[COMANDO] Aforo reseteado a 0 por control remoto.");
       } else if (strcmp(cmd, "set_capacidad") == 0 && doc.containsKey("valor")) {
-        maxCapacity = doc["valor"];
-        warningThreshold = (int)(maxCapacity * 0.7);
-        Serial.printf("[COMANDO] Capacidad máxima actualizada a %d\n", maxCapacity);
+        int valor = doc["valor"] | 0;
+        if (valor >= 1) {  // evita división entre 0 en map() y en el porcentaje
+          maxCapacity = valor;
+          warningThreshold = max(1, (int)(maxCapacity * 0.7));
+          Serial.printf("[COMANDO] Capacidad máxima actualizada a %d\n", maxCapacity);
+        } else {
+          Serial.println("[COMANDO !!] Capacidad inválida (debe ser >= 1).");
+        }
       } else if (strcmp(cmd, "forzar_barrera") == 0 && doc.containsKey("abrir")) {
-        bool abrir = doc["abrir"];
-        barrierServo.write(abrir ? 90 : 0);
-        barrierOpen = abrir;
-        Serial.printf("[COMANDO] Barrera forzada: %s\n", abrir ? "ABIERTA" : "CERRADA");
+        barrierForced = true;
+        barrierForcedOpen = doc["abrir"];
+        Serial.printf("[COMANDO] Barrera forzada: %s\n", barrierForcedOpen ? "ABIERTA" : "CERRADA");
+      } else if (strcmp(cmd, "barrera_auto") == 0) {
+        barrierForced = false;
+        Serial.println("[COMANDO] Barrera vuelve a modo automático.");
       }
       updateTrafficState();
       updateActuators();

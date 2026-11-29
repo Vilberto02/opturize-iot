@@ -1,14 +1,26 @@
+from pathlib import Path
+from unittest import mock
+
 from django.core.exceptions import ValidationError
 from django.forms import modelform_factory
 from django.test import TestCase
 from django.urls import reverse
 
 from places.models import TouristPlace
+from forecasting import predictor
 from .services import get_fogg_recommendations
+
+
+def without_model(test_case):
+    """Las pruebas no dependen de un modelo entrenado en la máquina local."""
+    patcher = mock.patch.object(predictor, 'MODEL_PATH', Path('no-existe') / 'modelo.json')
+    patcher.start()
+    test_case.addCleanup(patcher.stop)
 
 
 class RecommendationShortMessageTests(TestCase):
     def setUp(self):
+        without_model(self)
         self.origin = TouristPlace.objects.create(
             name='Huaca Pucllana', slug='origen', district='Miraflores',
             max_capacity=20, current_occupancy=18, traffic_state='AMARILLO',
@@ -96,3 +108,53 @@ class RecommendationShortMessageTests(TestCase):
         self.assertEqual(field.clean('a' * 140), 'a' * 140)
         with self.assertRaises(ValidationError):
             field.clean('a' * 141)
+
+
+class RecommendationStrategyTests(TestCase):
+    """M1-M4 ordenan el mismo conjunto de candidatos con criterios distintos."""
+
+    def setUp(self):
+        without_model(self)
+        self.origin = TouristPlace.objects.create(
+            name='Origen', slug='origen', district='Miraflores', max_capacity=20,
+            current_occupancy=18, traffic_state='AMARILLO', latitude=-12.111222, longitude=-77.033611)
+        # Cercano y con pocos cupos libres ahora.
+        self.near = TouristPlace.objects.create(
+            name='Cercano', slug='cercano', district='San Isidro', max_capacity=40,
+            current_occupancy=34, traffic_state='VERDE', latitude=-12.096389, longitude=-77.039722)
+        # Lejano y casi vacío.
+        self.far = TouristPlace.objects.create(
+            name='Lejano', slug='lejano', district='Lurín', max_capacity=40,
+            current_occupancy=2, traffic_state='VERDE', latitude=-12.259167, longitude=-76.900278)
+
+    def order(self, strategy):
+        return [r['recommended_place']['id'] for r in get_fogg_recommendations(self.origin.id, strategy)]
+
+    def test_baselines_rank_by_proximity_and_by_free_capacity(self):
+        self.assertEqual(self.order('M1'), [self.near.id, self.far.id])
+        self.assertEqual(self.order('M2'), [self.far.id, self.near.id])
+
+    def test_m4_uses_occupancy_predicted_at_arrival(self):
+        mid = TouristPlace.objects.create(
+            name='Medio', slug='medio', district='Pueblo Libre', max_capacity=40,
+            current_occupancy=4, traffic_state='VERDE', latitude=-12.072222, longitude=-77.066944)
+
+        def fake_forecast(place, horizon_min, now=None):
+            # Se prevé que el destino "Medio" se llene antes de que llegue el turista.
+            occ = 40 if place.id == mid.id else place.current_occupancy
+            return {'horizon_min': horizon_min, 'predicted_occupancy': occ, 'source': 'model'}
+
+        self.assertEqual(self.order('M3')[0], mid.id)
+        with mock.patch('recommendations.services.predict_occupancy', side_effect=fake_forecast):
+            items = get_fogg_recommendations(self.origin.id, 'M4')
+        self.assertNotEqual(items[0]['recommended_place']['id'], mid.id)
+        by_id = {i['recommended_place']['id']: i for i in items}
+        self.assertEqual(by_id[mid.id]['forecast']['predicted_available_capacity'], 0)
+        self.assertIn('0 cupos libres a tu llegada', by_id[mid.id]['fogg_model']['arrival_short'])
+
+    def test_api_defaults_to_m4_and_rejects_unknown_strategy(self):
+        url = reverse('api-recommendations')
+        body = self.client.get(url, {'origin_id': self.origin.id}).json()
+        self.assertEqual(body['strategy'], 'M4')
+        self.assertEqual(self.client.get(url, {'strategy': 'm1'}).json()['strategy'], 'M1')
+        self.assertEqual(self.client.get(url, {'strategy': 'M9'}).status_code, 400)
