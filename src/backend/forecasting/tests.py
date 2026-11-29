@@ -5,14 +5,23 @@ from unittest import mock
 
 import numpy as np
 import pandas as pd
+from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from places.models import TelemetryLog, TouristPlace
+from recommendations.services import calculate_distance_km, get_fogg_recommendations
 from . import predictor
 from .dataset import training_table
 from .features import FEATURES, STEP_MIN, TARGET, build_training_rows
+from .simulation import (
+    RedistributionConfig,
+    choose_destination,
+    compute_hhi,
+    run_redistribution_experiment,
+    sites_from_places,
+)
 from .synthetic import PlaceProfile, SimulationConfig, generate
 from .training import train
 
@@ -105,3 +114,80 @@ class PredictorTests(TestCase):
         url = reverse('api-forecast', args=[self.place.id])
         self.assertEqual(self.client.get(url, {'horizon': 'abc'}).status_code, 400)
         self.assertEqual(self.client.get(url, {'horizon': '-5'}).status_code, 400)
+
+
+class RedistributionSimulationTests(TestCase):
+    def setUp(self):
+        call_command('seed_places', stdout=tempfile.TemporaryFile(mode='w+'))
+        self.places = list(TouristPlace.objects.all())
+
+    def test_hhi_bounds_for_four_sites(self):
+        self.assertAlmostEqual(compute_hhi([100, 0, 0, 0]), 10000.0)
+        self.assertAlmostEqual(compute_hhi([25, 25, 25, 25]), 2500.0)
+
+    def test_reproducible_runs_and_redirection_reduces_origin_congestion(self):
+        cfg = RedistributionConfig(runs=4, acceptance_rate=0.667, seed=42, origin_peak_load=1.35)
+        with mock.patch.object(predictor, 'MODEL_PATH', Path(tempfile.gettempdir()) / 'no-existe.json'):
+            exp_a = run_redistribution_experiment(self.places, cfg=cfg)
+            exp_b = run_redistribution_experiment(self.places, cfg=cfg)
+        pd.testing.assert_frame_equal(exp_a['runs_df'], exp_b['runs_df'])
+
+        for sc, curves in exp_a['origin_curves'].items():
+            self.assertLessEqual(float(curves['mean'].max()), 20.0, f'capacidad excedida en {sc}')
+
+        none_stats = exp_a['by_scenario']['NONE']
+        m4_stats = exp_a['by_scenario']['M4']
+        self.assertLess(m4_stats['metrics']['hhi']['mean'], none_stats['metrics']['hhi']['mean'])
+        self.assertLess(
+            m4_stats['metrics']['origin_red_minutes']['mean'],
+            none_stats['metrics']['origin_red_minutes']['mean'],
+        )
+        self.assertLess(
+            m4_stats['extra']['origin_rejected_entries']['mean'],
+            none_stats['extra']['origin_rejected_entries']['mean'],
+        )
+        self.assertGreater(m4_stats['extra']['redirected_visitors']['mean'], 0.0)
+
+    def test_choose_destination_matches_service_top_pick(self):
+        cfg = RedistributionConfig(seed=42)
+        sites = sites_from_places(self.places, cfg)
+        origin = [s for s in sites if not s.is_alternative][0]
+        alts = [s for s in sites if s.slug != origin.slug]
+        occ_now = {p.slug: p.current_occupancy for p in self.places}
+        occ_hist = {s.slug: np.full(60, occ_now[s.slug], dtype=int) for s in sites}
+        dist = {a.slug: calculate_distance_km(origin.latitude, origin.longitude, a.latitude, a.longitude) for a in alts}
+        transit = {a.slug: max(5, int(dist[a.slug] * 4)) for a in alts}
+
+        with mock.patch.object(predictor, 'MODEL_PATH', Path(tempfile.gettempdir()) / 'no-existe.json'):
+            origin_obj = TouristPlace.objects.get(slug=origin.slug)
+            for strategy in ('M1', 'M2', 'M3', 'M4'):
+                expected_slug = TouristPlace.objects.get(
+                    pk=get_fogg_recommendations(origin_obj.id, strategy)[0]['recommended_place']['id']
+                ).slug
+                picked = choose_destination(
+                    origin, alts, strategy, 0, datetime(2025, 6, 7, 12, 0),
+                    22.0, 72.0, occ_now, occ_hist, dist, transit, model=None
+                )
+                self.assertEqual(picked.slug, expected_slug)
+
+    def test_simulate_redistribution_command_generates_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            with mock.patch.object(predictor, 'MODEL_PATH', out_dir / 'no-existe.json'):
+                call_command(
+                    'simulate_redistribution',
+                    '--runs', '3',
+                    '--acceptance-rate', '0.667',
+                    '--out-dir', str(out_dir),
+                    stdout=tempfile.TemporaryFile(mode='w+'),
+                )
+            runs_csv = out_dir / 'redistribution_runs.csv'
+            summary_json = out_dir / 'redistribution_summary.json'
+            fig_png = out_dir / 'fig4_origin_occupancy.png'
+            fig_pdf = out_dir / 'fig4_origin_occupancy.pdf'
+            for path in (runs_csv, summary_json, fig_png, fig_pdf):
+                self.assertTrue(path.exists(), f'Falta {path.name}')
+                self.assertGreater(path.stat().st_size, 0)
+            df = pd.read_csv(runs_csv)
+            self.assertEqual(len(df), 5 * 3)
+

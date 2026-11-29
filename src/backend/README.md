@@ -107,9 +107,10 @@ python manage.py seed_places                      # si la BD está vacía
 python manage.py generate_synthetic_occupancy     # forecasting/data/synthetic_occupancy.csv
 python manage.py train_occupancy_model            # forecasting/artifacts/occupancy_xgb.json + métricas
 python manage.py train_occupancy_model --tune     # opcional: búsqueda de hiperparámetros
+python manage.py simulate_redistribution          # simulación III-E: CSV, JSON y Fig. 4 en forecasting/artifacts/
 ```
 
-Los datos y el modelo entrenado no se suben a Git; se regeneran con estos comandos (semilla fija 42).
+Los datos, el modelo entrenado y las salidas de simulación no se suben a Git; se regeneran con estos comandos (semilla fija 42, tasa de aceptación por defecto `0.667`).
 
 ---
 

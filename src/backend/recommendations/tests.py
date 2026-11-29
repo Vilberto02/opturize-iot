@@ -134,6 +134,14 @@ class RecommendationStrategyTests(TestCase):
         self.assertEqual(self.order('M1'), [self.near.id, self.far.id])
         self.assertEqual(self.order('M2'), [self.far.id, self.near.id])
 
+    def test_m1_ignores_destination_traffic_state_unlike_m2_to_m4(self):
+        self.near.current_occupancy = 40
+        self.near.traffic_state = 'ROJO'
+        self.near.save()
+        self.assertEqual(self.order('M1')[0], self.near.id)
+        for strategy in ('M2', 'M3', 'M4'):
+            self.assertEqual(self.order(strategy)[0], self.far.id)
+
     def test_m4_uses_occupancy_predicted_at_arrival(self):
         mid = TouristPlace.objects.create(
             name='Medio', slug='medio', district='Pueblo Libre', max_capacity=40,
