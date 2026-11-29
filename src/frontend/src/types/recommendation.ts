@@ -31,15 +31,25 @@ export const FoggModelDetailsSchema = z.object({
   motivation_short: z.string().optional(),
   ability_short: z.string().optional(),
   trigger_short: z.string().optional(),
+  arrival_short: z.string().optional(),
   distance_km: z.number(),
   estimated_transit_minutes: z.number(),
   cta_button: z.string(),
+});
+
+export const FoggForecastSchema = z.object({
+  horizon_min: z.number(),
+  predicted_occupancy_at_arrival: z.number(),
+  predicted_available_capacity: z.number(),
+  source: z.enum(['model', 'fallback']).or(z.string()),
 });
 
 export const FoggRecommendationItemSchema = z.object({
   origin_place: FoggOriginPlaceSchema,
   recommended_place: FoggRecommendedPlaceSchema,
   fogg_model: FoggModelDetailsSchema,
+  forecast: FoggForecastSchema.optional(),
+  strategy: z.string().optional(),
 });
 
 export type FoggRecommendationItem = z.infer<typeof FoggRecommendationItemSchema>;
