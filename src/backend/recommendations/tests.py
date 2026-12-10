@@ -3,7 +3,7 @@ from unittest import mock
 
 from django.core.exceptions import ValidationError
 from django.forms import modelform_factory
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from places.models import TouristPlace
@@ -18,6 +18,7 @@ def without_model(test_case):
     test_case.addCleanup(patcher.stop)
 
 
+@override_settings(OPTURIZE_ENFORCE_OPENING_HOURS=False)
 class RecommendationShortMessageTests(TestCase):
     def setUp(self):
         without_model(self)
@@ -85,9 +86,10 @@ class RecommendationShortMessageTests(TestCase):
             ('AMARILLO', 'VERDE', 5, '25 cupos libres'),
             ('ROJO', 'VERDE', 5, 'Evita la saturación del origen'),
             ('ROJO', 'VERDE', 29, '1 cupo libre.'),
-            ('ROJO', 'VERDE', 30, 'Revisa el aforo'),
             ('ROJO', 'AMARILLO', 25, 'Revisa el aforo'),
-            ('ROJO', 'ROJO', 30, 'Revisa el aforo'),
+            # Destino lleno: el filtrado lo excluye (sin cupos actuales ni proyectados).
+            ('ROJO', 'VERDE', 30, None),
+            ('ROJO', 'ROJO', 30, None),
         ]
         for origin_state, target_state, occupancy, expected in cases:
             with self.subTest(origin=origin_state, target=target_state, occupancy=occupancy):
@@ -96,7 +98,11 @@ class RecommendationShortMessageTests(TestCase):
                 self.target.traffic_state = target_state
                 self.target.current_occupancy = occupancy
                 self.target.save()
-                fogg = get_fogg_recommendations(self.origin.id)[0]['fogg_model']
+                items = get_fogg_recommendations(self.origin.id)
+                if expected is None:
+                    self.assertNotIn(self.target.id, [i['recommended_place']['id'] for i in items])
+                    continue
+                fogg = items[0]['fogg_model']
                 self.assertIn(expected, fogg['trigger_short'])
                 if expected == 'Revisa el aforo':
                     self.assertNotIn('cupos libres', fogg['trigger_short'])
@@ -110,6 +116,7 @@ class RecommendationShortMessageTests(TestCase):
             field.clean('a' * 141)
 
 
+@override_settings(OPTURIZE_ENFORCE_OPENING_HOURS=False)
 class RecommendationStrategyTests(TestCase):
     """M1-M4 ordenan el mismo conjunto de candidatos con criterios distintos."""
 
@@ -155,10 +162,30 @@ class RecommendationStrategyTests(TestCase):
         self.assertEqual(self.order('M3')[0], mid.id)
         with mock.patch('recommendations.services.predict_occupancy', side_effect=fake_forecast):
             items = get_fogg_recommendations(self.origin.id, 'M4')
-        self.assertNotEqual(items[0]['recommended_place']['id'], mid.id)
-        by_id = {i['recommended_place']['id']: i for i in items}
-        self.assertEqual(by_id[mid.id]['forecast']['predicted_available_capacity'], 0)
-        self.assertIn('0 cupos libres a tu llegada', by_id[mid.id]['fogg_model']['arrival_short'])
+        # Con saturación proyectada a la llegada (Ô_i >= C_i), M4 excluye el destino de la lista.
+        self.assertNotIn(mid.id, [i['recommended_place']['id'] for i in items])
+        self.assertTrue(items)
+
+    def test_fallback_never_recommends_a_full_destination(self):
+        for place in (self.near, self.far):
+            place.traffic_state = 'ROJO' if place is self.near else 'AMARILLO'
+            place.is_alternative_destination = True
+            place.save()
+        for strategy in ('M2', 'M3', 'M4'):
+            self.assertNotIn(self.near.id, self.order(strategy))
+
+    @override_settings(OPTURIZE_ENFORCE_OPENING_HOURS=True, OPTURIZE_OPENING_HOURS=(9, 17))
+    def test_excludes_destinations_closed_at_arrival(self):
+        from datetime import datetime
+        from django.utils import timezone
+        tz = timezone.get_current_timezone()
+        # A las 16:40, el destino cercano (7 min) sigue abierto y el lejano (> 20 min) ya habrá cerrado.
+        late = timezone.make_aware(datetime(2025, 6, 7, 16, 40), tz)
+        ids = [r['recommended_place']['id'] for r in get_fogg_recommendations(self.origin.id, 'M3', now=late)]
+        self.assertIn(self.near.id, ids)
+        self.assertNotIn(self.far.id, ids)
+        night = timezone.make_aware(datetime(2025, 6, 7, 20, 0), tz)
+        self.assertEqual(get_fogg_recommendations(self.origin.id, 'M3', now=night), [])
 
     def test_api_defaults_to_m4_and_rejects_unknown_strategy(self):
         url = reverse('api-recommendations')

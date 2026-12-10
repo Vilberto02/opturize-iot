@@ -1,5 +1,5 @@
 """
-Ejecuta la simulación de eventos discretos de redistribución de visitantes (Sección III-E).
+Ejecuta la simulación de eventos discretos de redistribución de visitantes (Sección III-F).
 Uso: python manage.py simulate_redistribution [--runs 30] [--acceptance-rate 0.667]
 """
 import json
@@ -40,7 +40,7 @@ class Command(BaseCommand):
             '--out-dir',
             type=Path,
             default=predictor.ARTIFACTS_DIR,
-            help='Directorio de salida para CSV, JSON y Fig. 4',
+            help='Directorio de salida para CSV, JSON y Fig. 6',
         )
 
     def handle(self, *args, **opts):
