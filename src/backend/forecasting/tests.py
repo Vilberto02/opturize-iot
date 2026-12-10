@@ -6,7 +6,7 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -66,6 +66,7 @@ class FeatureTests(TestCase):
         self.assertTrue(set(FEATURES) <= set(rows.columns))
 
 
+@override_settings(OPTURIZE_ENFORCE_OPENING_HOURS=False)
 class PredictorTests(TestCase):
     def setUp(self):
         self.place = TouristPlace.objects.create(
@@ -116,6 +117,7 @@ class PredictorTests(TestCase):
         self.assertEqual(self.client.get(url, {'horizon': '-5'}).status_code, 400)
 
 
+@override_settings(OPTURIZE_ENFORCE_OPENING_HOURS=False)
 class RedistributionSimulationTests(TestCase):
     def setUp(self):
         call_command('seed_places', stdout=tempfile.TemporaryFile(mode='w+'))

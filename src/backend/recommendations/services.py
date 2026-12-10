@@ -1,4 +1,9 @@
 import math
+from datetime import timedelta
+
+from django.conf import settings
+from django.utils import timezone
+
 from places.models import TouristPlace
 from forecasting.predictor import predict_occupancy
 
@@ -12,6 +17,13 @@ DEFAULT_STRATEGY = 'M4'
 def motivation_score(free_slots, capacity):
     """Componente M: crece con la proporción de cupos libres (0.5 a 1.0)."""
     return min(1.0, 0.5 + (free_slots / max(1, capacity)) * 0.5)
+
+
+def is_open_at_arrival(arrival_dt, opening_hours=None):
+    """True si el recinto estará abierto cuando llegue el turista (horario común del prototipo)."""
+    open_h, close_h = opening_hours or settings.OPTURIZE_OPENING_HOURS
+    minute = arrival_dt.hour * 60 + arrival_dt.minute
+    return open_h * 60 <= minute < close_h * 60
 
 
 def calculate_distance_km(lat1, lon1, lat2, lon2):
@@ -28,7 +40,7 @@ def calculate_distance_km(lat1, lon1, lat2, lon2):
     return round(R * c, 2)
 
 
-def get_fogg_recommendations(origin_place_id=None, strategy=DEFAULT_STRATEGY):
+def get_fogg_recommendations(origin_place_id=None, strategy=DEFAULT_STRATEGY, now=None):
     """
     Genera recomendaciones persuasivas hacia destinos alternativos
     cuando los destinos principales están moderados o saturados.
@@ -36,6 +48,8 @@ def get_fogg_recommendations(origin_place_id=None, strategy=DEFAULT_STRATEGY):
     `strategy` define el orden de la lista (ver STRATEGIES). Por defecto se usa M4,
     que estima los cupos libres del destino para el momento de llegada del turista.
     """
+    now = timezone.localtime(now) if now is not None else timezone.localtime()
+    enforce_hours = getattr(settings, 'OPTURIZE_ENFORCE_OPENING_HOURS', True)
     if strategy not in STRATEGIES:
         raise ValueError(f"Estrategia desconocida: {strategy}")
     saturated_places = []
@@ -60,7 +74,8 @@ def get_fogg_recommendations(origin_place_id=None, strategy=DEFAULT_STRATEGY):
     else:
         alternatives = TouristPlace.objects.filter(traffic_state='VERDE')
         if not alternatives.exists():
-            alternatives = TouristPlace.objects.filter(is_alternative_destination=True)
+            # Respaldo: destinos alternativos que no estén llenos (nunca un recinto en ROJO).
+            alternatives = TouristPlace.objects.filter(is_alternative_destination=True).exclude(traffic_state='ROJO')
 
     recommendations = []
 
@@ -72,11 +87,18 @@ def get_fogg_recommendations(origin_place_id=None, strategy=DEFAULT_STRATEGY):
             distance_km = calculate_distance_km(sat.latitude, sat.longitude, alt.latitude, alt.longitude)
             estimated_transit_min = max(5, int(distance_km * 4)) # Estimación de tránsito en Lima (~15 km/h promedio)
 
+            # Filtrado: se excluyen los recintos que estarán cerrados a la llegada del turista.
+            if enforce_hours and not is_open_at_arrival(now + timedelta(minutes=estimated_transit_min)):
+                continue
+
             # Componente M (Motivación): Mayor si el alternativo tiene mucho espacio libre y mensaje atractivo
             free_slots = max(0, alt.max_capacity - alt.current_occupancy)
             # Ocupación esperada cuando el turista llegue (modelo XGBoost; persistencia si no hay modelo)
             forecast = predict_occupancy(alt, estimated_transit_min)
             free_slots_arrival = max(0, alt.max_capacity - forecast['predicted_occupancy'])
+            # Filtrado (M4): se excluyen los destinos con saturación proyectada a la llegada (Ô_i >= C_i).
+            if strategy == 'M4' and free_slots_arrival <= 0:
+                continue
             motivation_now = motivation_score(free_slots, alt.max_capacity)
             motivation_arrival = motivation_score(free_slots_arrival, alt.max_capacity)
             
