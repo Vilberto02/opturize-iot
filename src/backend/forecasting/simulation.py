@@ -11,7 +11,7 @@ de origen (Huaca Pucllana) y los destinos alternativos registrados:
 * Desvío persuasivo: mientras el origen está en estado AMARILLO (>= 70 % de capacidad)
   o ROJO (100 %), cada visitante que arriba al origen acepta la primera recomendación
   de la estrategia activa (M1, M2, M3 o M4) con probabilidad `acceptance_rate` (0.667,
-  obtenida en la evaluación con usuarios de la Sección III-C) y se traslada durante
+  obtenida en la evaluación con usuarios de la Sección III-D) y se traslada durante
   `t_i` minutos hacia el destino sugerido.
 * Rechazo por aforo lleno: quien intenta ingresar a un recinto en estado ROJO (barrera
   cerrada) se contabiliza como ingreso rechazado.
@@ -40,7 +40,7 @@ SCENARIO_LABELS = {
     'M3': 'M3 (Fogg actual)',
     'M4': 'M4 (Fogg predicho)',
 }
-DEFAULT_ACCEPTANCE_RATE = 0.667  # 30/45 participantes ("sí" en Sección III-C)
+DEFAULT_ACCEPTANCE_RATE = 0.667  # 30/45 participantes ("sí" en Sección III-D)
 
 
 @dataclass(frozen=True)
@@ -265,7 +265,7 @@ def choose_destination(origin: SiteSpec, alternatives: list[SiteSpec], strategy:
                        minute_idx: int, ts: datetime, temp: float, hum: float,
                        occ_now: dict[str, int], occ_history: dict[str, np.ndarray],
                        dist_by_slug: dict[str, float], transit_by_slug: dict[str, int],
-                       model) -> SiteSpec | None:
+                       model, close_hour: int | None = None) -> SiteSpec | None:
     """Selecciona el primer destino alternativo según la estrategia M1, M2, M3 o M4."""
     if not alternatives:
         return None
@@ -277,14 +277,31 @@ def choose_destination(origin: SiteSpec, alternatives: list[SiteSpec], strategy:
             alt for alt in alternatives
             if traffic_state_for(occ_now[alt.slug], alt.capacity, alt.warning_threshold_pct) == 'VERDE'
         ]
-        candidates = green if green else [alt for alt in alternatives if alt.is_alternative] or alternatives
+        if not green:
+            # Respaldo: destinos alternativos que no estén llenos (nunca un recinto en ROJO).
+            green = [
+                alt for alt in alternatives
+                if alt.is_alternative and occ_now[alt.slug] < alt.capacity
+            ]
+        candidates = green
+
+    # Se excluyen los recintos que estarán cerrados a la llegada del turista.
+    close_minute = (close_hour * 60) if close_hour is not None else None
+    if close_minute is not None:
+        now_minute = ts.hour * 60 + ts.minute
+        candidates = [alt for alt in candidates if now_minute + transit_by_slug[alt.slug] < close_minute]
 
     if strategy == 'M4':
         pred_occ = _predict_arrival_occupancies(
             candidates, minute_idx, ts, temp, hum, occ_now, occ_history, transit_by_slug, model
         )
+        # Se excluyen los destinos con saturación proyectada a la llegada (Ô_i >= C_i).
+        candidates = [alt for alt in candidates if pred_occ[alt.slug] < alt.capacity]
     else:
         pred_occ = {}
+
+    if not candidates:
+        return None
 
     scored = []
     for alt in candidates:
@@ -391,7 +408,8 @@ def simulate_single_run(sites: list[SiteSpec], exo: ExogenousDay, scenario: str,
                 if cached_occ_tuple != occ_tuple:
                     cached_choice = choose_destination(
                         origin, alternatives, scenario, m, ts, temp, hum,
-                        occ_now, occ_history, dist_by_slug, transit_by_slug, model
+                        occ_now, occ_history, dist_by_slug, transit_by_slug, model,
+                        close_hour=sim.close_hour,
                     )
                     cached_occ_tuple = occ_tuple
 
@@ -605,7 +623,7 @@ def run_redistribution_experiment(places, cfg: RedistributionConfig = None, mode
 
 
 def save_origin_occupancy_figure(experiment: dict, out_png: Path, out_pdf: Path = None) -> None:
-    """Genera la Fig. 4 en formato IEEE (8 pt, legible en blanco y negro): sin recomendador vs. M4."""
+    """Genera la Fig. 6 en formato IEEE (8 pt, legible en blanco y negro): sin recomendador vs. M4."""
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt

@@ -1,4 +1,4 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
 from rest_framework import status
@@ -6,6 +6,7 @@ from places.models import TouristPlace, TelemetryLog, CrowdAlert
 from recommendations.services import get_fogg_recommendations
 
 
+@override_settings(OPTURIZE_ENFORCE_OPENING_HOURS=False)
 class TouristPlaceAPITests(TestCase):
     def setUp(self):
         self.client = APIClient()

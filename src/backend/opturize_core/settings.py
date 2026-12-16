@@ -160,4 +160,7 @@ JAZZMIN_SETTINGS = {
     "order_with_respect_to": ["places", "recommendations", "iot"],
 }
 
-
+# Horario común de atención de los recintos (h de apertura, h de cierre) usado por el
+# motor de recomendación para excluir destinos que estarán cerrados a la llegada.
+OPTURIZE_OPENING_HOURS = (9, 17)
+OPTURIZE_ENFORCE_OPENING_HOURS = os.getenv('OPTURIZE_ENFORCE_OPENING_HOURS', 'True') == 'True'
