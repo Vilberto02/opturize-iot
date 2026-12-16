@@ -91,37 +91,3 @@ opturize/
 │   └── frontend/                                         # Aplicación web interactiva (TanStack Router & Query)
 └── README.md                                             # Contexto, arquitectura y guía general del proyecto
 ```
-
-## Laboratorio 11
-
-El [desarrollo del laboratorio 11](docs/Labo-Sem11-Desarrollo.pdf) define el MVP gratuito con Wi-Fi, MQTT sobre TLS, EMQX Cloud Serverless, Django y su listener en Northflank Sandbox, PostgreSQL y frontend en Cloudflare Pages. Mantiene los tres productos del laboratorio y distingue las decisiones de diseño de los cambios pendientes de implementación. La disponibilidad está sujeta a las cuotas y condiciones de los planes gratuitos; se debe revisar el estado de Northflank antes de desplegar.
-
-Los diagramas se entregan como código para pegar en un diagrama **Cloud Architecture** de Eraser:
-
-- [Arquitectura Cloud del MVP gratuito](docs/Laboratorio11_Arquitectura_Cloud_Eraser.txt).
-- [Prototipo actual](docs/Laboratorio11_Prototipo_Actual_Eraser.txt).
-
-## Hoja de ruta (Roadmap de implementación)
-
-- [x] **Fase 0: Definición y Diseño Conceptual**
-  - [x] Identificación de problemática y propuesta de solución (Lab 01).
-  - [x] Arquitectura de 3 capas Edge-Cloud-App (Lab 02).
-  - [x] Diseño físico de sensores, actuadores y circuito Wokwi (Lab 03 & 04).
-  - [x] Diseño de la comunicación inalámbrica, matriz comparativa y telemetría (Lab 05).
-- [x] **Fase 1: Simulación Física e Interactiva (Firmware)**
-  - [x] Implementación de `firmware.ino` en C++ para ESP32.
-  - [x] Configuración del circuito en `diagram.json` para Wokwi.
-  - [x] Validación de la máquina de estados de aforo (Libre, Moderado, Lleno) y actuadores.
-- [x] **Fase 2: Backend y Telemetría Local**
-  - [x] Receptor de telemetría MQTT/HTTP (`src/backend/`).
-  - [x] Persistencia de eventos de aforo y cálculo de métricas en tiempo real.
-  - [x] API REST para consulta de atractivos y saturación.
-- [x] **Fase 3: Frontend Web React, Vite, Zustand, Zod & Visx**
-  - [x] Interfaz web SPA con Vite, React, TypeScript y TailwindCSS (fuente DM Sans, sin emojis).
-  - [x] Gestión de estado con Zustand stores y validación estricta Zod sobre fetch nativo.
-  - [x] Dashboard de control dual: Modo Turista (catálogo y mapa de calor) y Modo Gestor (control ESP32 / MQTT).
-  - [x] Gráficos estadísticos con `@visx` (Airbnb) y mapa de calor geoespacial con Leaflet.
-  - [x] Módulo interactivo de recomendación persuasiva de destinos alternativos (Modelo de Fogg).
-- [ ] **Fase 4: Modelo Predictivo & Preparación para AWS**
-  - [ ] Modelo de predicción de afluencia cruzando histórico y clima.
-  - [ ] Contenedorización con Docker para migración transparente a AWS (ECS/EC2/RDS).
