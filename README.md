@@ -91,3 +91,11 @@ opturize/
 │   └── frontend/                                         # Aplicación web interactiva (TanStack Router & Query)
 └── README.md                                             # Contexto, arquitectura y guía general del proyecto
 ```
+
+## Diagrama
+![Diagrama del prototipo](./docs/prototipo/protoboard_opturize.svg)
+
+
+## Prototipo
+![Prototipo](./docs/prototipo/foto_prototipo-1.jpg)
+![Prototipo](./docs/prototipo/foto_prototipo-5.jpg)
