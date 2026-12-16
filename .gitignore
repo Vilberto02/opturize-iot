@@ -62,3 +62,7 @@ Thumbs.db
 
 # Credenciales Wi-Fi del firmware
 firmware/secrets.h
+
+#extras
+notas.txt
+docs/figuras
